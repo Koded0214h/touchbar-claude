@@ -5,6 +5,8 @@
 # Must stay silent on stdout (UserPromptSubmit output would be added to the prompt).
 
 state="$1"
+# Questions asked by voice from the Touch Bar run their own Claude session; the app shows those itself.
+[ -n "$CLAUDEBAR_VOICE" ] && { cat >/dev/null; exit 0; }
 dir="$HOME/.claude/claudebar/sessions"
 mkdir -p "$dir" 2>/dev/null
 

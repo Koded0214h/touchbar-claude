@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 APP="build/Touchbar Claude.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-swiftc -O -o "$APP/Contents/MacOS/TouchbarClaude" Sources/*.swift -framework Cocoa
+swiftc -O -o "$APP/Contents/MacOS/TouchbarClaude" Sources/*.swift -framework Cocoa -framework Speech -framework AVFoundation
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -17,6 +17,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Hold the mascot on the Touch Bar to talk to Claude.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Turns what you say on the Touch Bar into a message for Claude.</string>
   <key>LSMinimumSystemVersion</key><string>10.15</string>
 </dict></plist>
 PLIST

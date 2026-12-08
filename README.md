@@ -19,7 +19,11 @@ A little Claude guy on your MacBook Touch Bar that shows what Claude Code is doi
 ## Tap and hold
 
 - **Tap** the mascot to jump back to your Claude session.
-- **Hold** the mascot to see more: the model, how much context is used, and your usage limits.
+- **Hold** the mascot to talk. Your words show up live; let go and they're typed into your Claude session and sent (the app it's running in comes to the front). To check the text before sending, turn off menu bar icon → Send after typing.
+  If the Touch Bar cancels your touch mid-hold, it keeps listening and sends after a short pause (or tap to send now).
+  The first time, macOS asks for Microphone and Speech Recognition access, and for Accessibility (needed to type for you).
+  Prefer a quick answer without leaving what you're doing? Menu bar icon → Hold to talk asks Claude here: the reply scrolls across the bar and is read aloud.
+- **Details** (the model, how much context is used, and your usage limits): menu bar icon → Show details.
 
 <img width="1085" height="30" alt="Touch Bar Shot 2026-11-20 at 5 14 20 PM" src="https://github.com/user-attachments/assets/3831dce5-7ea0-47c0-8e76-859f89dd1ff4" />
 

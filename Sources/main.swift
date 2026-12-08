@@ -149,6 +149,14 @@ final class StatusModel {
         return (d, l)
     }
 
+    /// Project folder of the focus session (voice questions run there).
+    var focusCwd: String? {
+        guard let sid = focusSession?.id else { return nil }
+        let meta = Self.dir.deletingLastPathComponent().appendingPathComponent("meta/\(sid)")
+        let lines = (try? String(contentsOf: meta, encoding: .utf8))?.components(separatedBy: "\n") ?? []
+        return lines.count > 1 && !lines[1].isEmpty ? lines[1] : nil
+    }
+
     // MARK: Jump to the session (tap)
 
     /// Brings the app running the focus session to the front (Terminal, iTerm, VS Code, Claude...).
@@ -266,6 +274,10 @@ final class MascotView: NSView {
     let compact: Bool
     var onTap: (() -> Void)?
     var onLongPress: (() -> Void)?
+    /// Finger lifted (true) or the system cancelled the touch (false).
+    var onLongPressEnd: ((Bool) -> Void)?
+    /// Voice chat takes over the bar while it's active.
+    var sceneOverride: (() -> Scene?)?
     private var swallowTap = false
     /// Full bar only: show model / context / usage instead of the status text.
     var detailsUntil: Double = 0
@@ -297,15 +309,22 @@ final class MascotView: NSView {
     }
 
     @objc private func held(_ g: NSPressGestureRecognizer) {
+        if g.state == .ended || g.state == .cancelled || g.state == .failed {
+            NSLog("[voice] press %@", g.state == .ended ? "ended" : "cancelled/failed")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.swallowTap = false }
+            onLongPressEnd?(g.state == .ended)
+            return
+        }
         guard g.state == .began else { return }
         swallowTap = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.swallowTap = false }
         onLongPress?()
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let c = NSGraphicsContext.current?.cgContext else { return }
-        if showingDetails {
+        if let sc = sceneOverride?() {
+            Renderer.draw(c, bounds: bounds, scene: sc, compact: compact)
+        } else if showingDetails {
             Renderer.draw(c, bounds: NSRect(x: 0, y: 0, width: 46, height: bounds.height), scene: model.scene(), compact: true)
             let (d, l) = model.detailInfo()
             DetailsRenderer.draw(c, bounds: bounds, details: d, limits: l)
@@ -319,6 +338,7 @@ final class MascotView: NSView {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NSMenuDelegate {
     let model = StatusModel()
+    let voice = VoiceChat()
     let trayId = NSTouchBarItem.Identifier("com.touchbarclaude.tray")
     let mainId = NSTouchBarItem.Identifier("com.touchbarclaude.main")
     var bar: NSTouchBar!
@@ -380,14 +400,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         fullView.widthAnchor.constraint(equalToConstant: MascotView.fullWidth).isActive = true
         trayView = MascotView(model: model, compact: true)
         trayView.widthAnchor.constraint(equalToConstant: 46).isActive = true
-        // Tap: jump to the app running Claude. Long-press: model / context / usage details.
-        trayView.onTap = { [weak self] in self?.showBar() }
-        trayView.onLongPress = { [weak self] in
-            self?.showBar()
-            self?.fullView.detailsUntil = CACurrentMediaTime() + 15
+        // Tap: jump to the app running Claude (or dismiss a voice reply).
+        // Hold: talk to Claude; let go to send. Details live in the menu bar icon.
+        trayView.onTap = { [weak self] in
+            guard let self else { return }
+            if self.voice.isActive { self.voice.tap() } else { self.showBar() }
         }
-        fullView.onTap = { [weak self] in self?.model.activateFocusApp() }
-        fullView.onLongPress = { [weak self] in self?.fullView.toggleDetails() }
+        fullView.onTap = { [weak self] in
+            guard let self else { return }
+            if self.voice.isActive { self.voice.tap() } else { self.model.activateFocusApp() }
+        }
+        for v in [trayView!, fullView!] {
+            let isTray = v === trayView
+            v.onLongPress = { [weak self] in
+                guard let self else { return }
+                // Re-presenting the bar under your finger cancels the touch, so only do it from the
+                // Control Strip icon (where the bar isn't up yet).
+                if isTray { self.showBar() }
+                self.fullView.detailsUntil = 0
+                self.voice.pressBegan()
+            }
+            v.onLongPressEnd = { [weak self] lifted in
+                if lifted { self?.voice.pressEnded() } else { self?.voice.pressCancelled() }
+            }
+            v.sceneOverride = { [weak self] in
+                self?.voice.scene { t in SpinnerVerbs.all[(Int(t / 3.2) * 11) % SpinnerVerbs.all.count] }
+            }
+        }
+        voice.cwdProvider = { [weak self] in self?.model.focusCwd }
+        voice.onDictation = { [weak self] text in self?.typeIntoSession(text) ?? ("", "") }
 
         bar = NSTouchBar()
         bar.delegate = self
@@ -447,6 +488,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         menu.addItem(.separator())
         menu.addItem(withTitle: "Show on Touch Bar", action: #selector(showBar), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Hide from Touch Bar", action: #selector(hideBar), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Show details (model, context, usage)", action: #selector(showDetails), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        let ask = menu.addItem(withTitle: "Hold to talk asks Claude here (instead of typing into your session)", action: #selector(toggleAsk(_:)), keyEquivalent: "")
+        ask.target = self
+        ask.state = voice.askClaude ? .on : .off
+        let enter = menu.addItem(withTitle: "Send after typing (press Return)", action: #selector(toggleEnter(_:)), keyEquivalent: "")
+        enter.target = self
+        enter.state = pressReturn ? .on : .off
+        let speak = menu.addItem(withTitle: "Read voice replies aloud", action: #selector(toggleSpeak(_:)), keyEquivalent: "")
+        speak.target = self
+        speak.state = voice.speakReplies ? .on : .off
+        menu.addItem(withTitle: "New voice conversation", action: #selector(newVoiceConversation), keyEquivalent: "").target = self
+        menu.addItem(.separator())
         keepItem.action = #selector(toggleKeep(_:))
         keepItem.target = self
         keepItem.state = keepShowing ? .on : .off
@@ -472,6 +526,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let s = model.scene()
         statusLine.title = "\(s.title.trimmingCharacters(in: CharacterSet(charactersIn: "."))) — \(s.subtitle)"
     }
+
+    @objc private func showDetails() {
+        showBar()
+        fullView.detailsUntil = CACurrentMediaTime() + 15
+    }
+
+    @objc private func toggleSpeak(_ sender: NSMenuItem) {
+        voice.speakReplies.toggle()
+        sender.state = voice.speakReplies ? .on : .off
+    }
+
+    @objc private func toggleAsk(_ sender: NSMenuItem) {
+        voice.askClaude.toggle()
+        sender.state = voice.askClaude ? .on : .off
+    }
+
+    var pressReturn: Bool {
+        get { UserDefaults.standard.object(forKey: "voicePressReturn") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "voicePressReturn") }
+    }
+
+    @objc private func toggleEnter(_ sender: NSMenuItem) {
+        pressReturn.toggle()
+        sender.state = pressReturn ? .on : .off
+    }
+
+    /// Brings your Claude session's app forward and pastes the text into it (⌘V), leaving the
+    /// clipboard as it was. Needs Accessibility access to send the keystroke.
+    private func typeIntoSession(_ text: String) -> (String, String) {
+        let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        let pb = NSPasteboard.general
+        guard trusted else {
+            pb.clearContents()
+            pb.setString(text, forType: .string)
+            return ("Copied", "Allow Touchbar Claude in Accessibility to paste automatically. ⌘V to paste now")
+        }
+        let saved = pb.pasteboardItems?.map { item -> NSPasteboardItem in
+            let copy = NSPasteboardItem()
+            for t in item.types { if let d = item.data(forType: t) { copy.setData(d, forType: t) } }
+            return copy
+        } ?? []
+        model.activateFocusApp()
+        let enter = pressReturn
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            pb.clearContents()
+            pb.setString(text, forType: .string)
+            Self.key(9, flags: .maskCommand)          // V
+            if enter {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { Self.key(36) }   // Return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                pb.clearContents()
+                if !saved.isEmpty { pb.writeObjects(saved) }
+            }
+        }
+        return (enter ? "Sent" : "Typed", text)
+    }
+
+    private static func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
+        let src = CGEventSource(stateID: .combinedSessionState)
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
+            e?.flags = flags
+            e?.post(tap: .cghidEventTap)
+        }
+    }
+
+    @objc private func newVoiceConversation() { voice.newConversation() }
 
     @objc private func toggleAuto(_ sender: NSMenuItem) {
         autoShow.toggle()
